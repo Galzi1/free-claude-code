@@ -39,6 +39,9 @@ class NativeSseBlockPolicyState:
     dropped_indexes: set[int] = field(default_factory=set)
     pending_suppressed_stops: set[int] = field(default_factory=set)
     message_stopped: bool = False
+    has_started_thinking: bool = False
+    has_closed_thinking: bool = False
+    has_started_non_thinking: bool = False
 
 
 def format_native_sse_event(event_name: str | None, data_text: str) -> str:
@@ -73,13 +76,23 @@ def _delta_type_to_block_kind(delta_type: Any) -> str | None:
     """Map a content_block_delta type to a content block kind (text/thinking/tool_use)."""
     if not isinstance(delta_type, str):
         return None
-    if delta_type in {"thinking_delta", "signature_delta"}:
+    if (
+        delta_type in {"thinking_delta", "signature_delta"}
+        or delta_type.startswith("redacted_thinking")
+    ):
         return "thinking"
     if delta_type == "text_delta":
         return "text"
     if delta_type == "input_json_delta":
         return "tool_use"
     return None
+
+
+def _normalize_block_type(block_type: str) -> str:
+    """Normalize provider-specific thinking block types to standard 'thinking'."""
+    if block_type.startswith("redacted_thinking") or block_type == "signature":
+        return "thinking"
+    return block_type
 
 
 def _synthetic_start_content_block(
@@ -146,6 +159,8 @@ def _synthetic_close_other_open_blocks(
             )
         )
         seg.open = False
+        if seg.block_type == "thinking":
+            state.has_closed_thinking = True
         state.pending_suppressed_stops.add(upstream)
     return "".join(out)
 
@@ -169,6 +184,73 @@ def _allocate_new_segment(
     return new_idx
 
 
+def _synthetic_close_all_open_blocks(state: NativeSseBlockPolicyState) -> str:
+    """Close every open block and track duplicate upstream stops."""
+    out: list[str] = []
+    for upstream, seg in list(state.by_upstream.items()):
+        if not seg.open:
+            continue
+        out.append(
+            format_native_sse_event(
+                "content_block_stop",
+                json.dumps(
+                    {
+                        "type": "content_block_stop",
+                        "index": seg.down_index,
+                    }
+                ),
+            )
+        )
+        seg.open = False
+        if seg.block_type == "thinking":
+            state.has_closed_thinking = True
+        state.pending_suppressed_stops.add(upstream)
+
+    # Ensure at least one non-thinking content block is emitted so clients
+    # see a completed assistant message (protocol requirement).
+    if state.has_started_thinking and not state.has_started_non_thinking:
+        new_idx = state.next_index
+        state.next_index += 1
+        out.append(
+            format_native_sse_event(
+                "content_block_start",
+                json.dumps(
+                    {
+                        "type": "content_block_start",
+                        "index": new_idx,
+                        "content_block": {"type": "text", "text": ""},
+                    }
+                ),
+            )
+        )
+        out.append(
+            format_native_sse_event(
+                "content_block_delta",
+                json.dumps(
+                    {
+                        "type": "content_block_delta",
+                        "index": new_idx,
+                        "delta": {"type": "text_delta", "text": " "},
+                    }
+                ),
+            )
+        )
+        out.append(
+            format_native_sse_event(
+                "content_block_stop",
+                json.dumps(
+                    {
+                        "type": "content_block_stop",
+                        "index": new_idx,
+                    }
+                ),
+            )
+        )
+        state.has_started_non_thinking = True
+
+    return "".join(out)
+
+
 def transform_native_sse_block_event(
     event: str,
     state: NativeSseBlockPolicyState,
@@ -185,20 +267,47 @@ def transform_native_sse_block_event(
     except json.JSONDecodeError:
         return event
 
+    if event_name == "message_stop":
+        # Ensure all open content blocks are closed before emitting message_stop.
+        prefix = _synthetic_close_all_open_blocks(state)
+        return prefix + event
+
     if event_name == "content_block_start":
         block = payload.get("content_block")
         if not isinstance(block, dict):
             return event
         block_type = block.get("type")
+        if not isinstance(block_type, str):
+            return event
+
+        original_type = block_type
+        block_type = _normalize_block_type(block_type)
+        block["type"] = block_type
+
+        # Normalize content field for redacted_thinking starts
+        if original_type.startswith("redacted_thinking") and "data" in block:
+            block["thinking"] = block.pop("data")
+        elif block_type == "thinking" and "thinking" not in block:
+            block["thinking"] = ""
+
         upstream_index = payload.get("index")
+
         if not isinstance(upstream_index, int):
             return event
+
         if _should_drop_block_type(block_type, thinking_enabled=thinking_enabled):
             state.dropped_indexes.add(upstream_index)
             return None
 
-        if not isinstance(block_type, str):
-            return event
+        # Enforce "only one thinking block and it must be first"
+        if block_type == "thinking":
+            if state.has_started_thinking or state.has_started_non_thinking:
+                state.dropped_indexes.add(upstream_index)
+                return None
+            state.has_started_thinking = True
+        else:
+            state.has_started_non_thinking = True
+
         prefix = _synthetic_close_other_open_blocks(state, upstream_index)
         stored = copy.deepcopy(block)
         new_idx = _allocate_new_segment(
@@ -215,17 +324,33 @@ def transform_native_sse_block_event(
         if not isinstance(delta, dict):
             return event
         delta_type = delta.get("type")
+        if not isinstance(delta_type, str):
+            return event
+
         upstream_index = payload.get("index")
         if not isinstance(upstream_index, int):
             return event
         if upstream_index in state.dropped_indexes:
             return None
-        if _should_drop_block_type(delta_type, thinking_enabled=thinking_enabled):
-            return None
 
         block_kind = _delta_type_to_block_kind(delta_type)
         if block_kind is None:
             return event
+
+        if block_kind == "thinking":
+            # Normalize delta type in payload
+            delta["type"] = "thinking_delta"
+
+            # Normalize thinking content field (redacted_thinking -> data, signature -> signature)
+            if "data" in delta:
+                delta["thinking"] = delta.pop("data")
+            elif "signature" in delta:
+                delta["thinking"] = delta.pop("signature")
+
+            if not thinking_enabled:
+                return None
+            if state.has_started_non_thinking or state.has_closed_thinking:
+                return None
 
         seg = state.by_upstream.get(upstream_index)
         if seg and seg.open:
@@ -233,8 +358,10 @@ def transform_native_sse_block_event(
             return format_native_sse_event(event_name, json.dumps(payload))
 
         if seg is not None and not seg.open:
-            # More deltas for an upstream block after a synthetic (or other) close:
-            # reopen with a new downstream `index` and emit a synthetic `content_block_start` first.
+            # Reopening a closed block.
+            if block_kind == "thinking":
+                return None
+
             state.pending_suppressed_stops.discard(upstream_index)
             carry = seg.last_start_block
             new_idx = _allocate_new_segment(
@@ -265,6 +392,7 @@ def transform_native_sse_block_event(
 
         # Delta with no prior `content_block_start` in this stream
         if block_kind in ("text", "tool_use"):
+            state.has_started_non_thinking = True
             synthetic_block = _synthetic_start_content_block(
                 block_kind,
                 upstream_index=upstream_index,
@@ -302,6 +430,8 @@ def transform_native_sse_block_event(
         if seg is not None and seg.open:
             payload["index"] = seg.down_index
             seg.open = False
+            if seg.block_type == "thinking":
+                state.has_closed_thinking = True
             return format_native_sse_event(event_name, json.dumps(payload))
         if seg is not None:
             # Spurious or duplicate `content_block_stop` for a closed block.

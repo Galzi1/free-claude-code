@@ -550,3 +550,54 @@ async def test_precommit_native_holdback_retries_without_leaking_partial(
     assert "hidden" not in event_text
     assert "visible" in event_text
     assert parse_sse_text(event_text)[-1].event == "message_stop"
+
+
+@pytest.mark.asyncio
+async def test_normal_completion_closes_open_block(provider_config):
+    """Verify that unclosed blocks are synthetically closed even on success (no exception)."""
+    provider = NativeProvider(provider_config)
+    req = MockRequest()
+    msg_start = format_sse_event(
+        "message_start",
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_unclosed",
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "model": "test-model",
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        },
+    )
+    block_start = format_sse_event(
+        "content_block_start",
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+    )
+    # Note: NO content_block_stop and NO message_stop (abrupt end)
+    lines: list[str] = []
+    for blob in (msg_start, block_start):
+        lines.extend(blob.splitlines())
+    response = FakeResponse(lines=lines)
+
+    with (
+        patch.object(provider._client, "build_request", return_value=MagicMock()),
+        patch.object(
+            provider._client,
+            "send",
+            new_callable=AsyncMock,
+            return_value=response,
+        ),
+    ):
+        events = [e async for e in provider.stream_response(req)]
+
+    parsed = parse_sse_text("".join(events))
+    assert any(e.event == "content_block_start" and event_index(e) == 0 for e in parsed)
+    assert any(e.event == "content_block_stop" and event_index(e) == 0 for e in parsed)

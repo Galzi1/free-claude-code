@@ -596,6 +596,12 @@ class AnthropicMessagesTransport(BaseProvider):
                             "Provider stream ended without message_stop."
                         )
 
+                    # Ensure all open content blocks are closed if the stream ended
+                    # normally but left dangling blocks (protocol requirement).
+                    if sent_any_event:
+                        for event in emitted_tracker.iter_close_unclosed_blocks():
+                            yield event
+
                     trace_event(
                         stage="provider",
                         event="provider.response.completed",
