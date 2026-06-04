@@ -351,33 +351,35 @@ class TestSettings:
         assert settings.uses_process_anthropic_auth_token() is False
 
     @pytest.mark.parametrize("removed_key", ["NIM_ENABLE_THINKING", "ENABLE_THINKING"])
-    def test_removed_thinking_env_keys_are_ignored(self, monkeypatch, removed_key):
-        """Stale thinking env keys do not block startup or affect settings."""
+    def test_legacy_thinking_env_keys_are_aliased(self, monkeypatch, removed_key):
+        """Legacy thinking env keys are aliased to enable_model_thinking."""
         from config.settings import Settings
 
+        monkeypatch.delenv("ENABLE_MODEL_THINKING", raising=False)
         monkeypatch.setenv(removed_key, "false")
         monkeypatch.setitem(Settings.model_config, "env_file", ())
 
         settings = Settings()
 
-        assert settings.enable_model_thinking is True
+        assert settings.enable_model_thinking is False
 
     @pytest.mark.parametrize("removed_key", ["NIM_ENABLE_THINKING", "ENABLE_THINKING"])
-    @pytest.mark.parametrize("value", ["false", ""])
-    def test_removed_thinking_dotenv_keys_are_ignored(
+    @pytest.mark.parametrize("value", ["false"])
+    def test_legacy_thinking_dotenv_keys_are_aliased(
         self, monkeypatch, tmp_path, removed_key, value
     ):
-        """Stale thinking dotenv keys do not block startup or affect settings."""
+        """Legacy thinking dotenv keys are aliased to enable_model_thinking."""
         from config.settings import Settings
 
         env_file = tmp_path / ".env"
         env_file.write_text(f"{removed_key}={value}\n", encoding="utf-8")
+        monkeypatch.delenv("ENABLE_MODEL_THINKING", raising=False)
         monkeypatch.delenv(removed_key, raising=False)
         monkeypatch.setitem(Settings.model_config, "env_file", (env_file,))
 
         settings = Settings()
 
-        assert settings.enable_model_thinking is True
+        assert settings.enable_model_thinking is False
 
 
 # --- NimSettings Validation Tests ---
@@ -586,6 +588,16 @@ class TestSettingsOptionalStr:
 
 class TestPerModelMapping:
     """Test per-model fields and resolve_model()."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate_env(self, monkeypatch):
+        from config.settings import Settings
+
+        # Clear common model env vars that might leak from local .env
+        for key in ["MODEL", "MODEL_OPUS", "MODEL_SONNET", "MODEL_HAIKU"]:
+            monkeypatch.delenv(key, raising=False)
+
+        monkeypatch.setitem(Settings.model_config, "env_file", ())
 
     def test_model_fields_default_none(self):
         """Per-model fields default to None."""

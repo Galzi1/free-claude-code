@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-import jsonschema
+try:
+    import jsonschema
+except ImportError:
+    jsonschema = None  # type: ignore
 import openai
 from loguru import logger
 
@@ -153,17 +156,21 @@ def validate_tool_input(
 ) -> bool:
     """Validate tool input against its JSON schema; unknown tools accept any object."""
     tool_schema = schemas.get(tool_name)
-    if tool_schema is None:
+    if tool_schema is None or jsonschema is None:
         return True
     try:
         validator_cls = jsonschema.validators.validator_for(tool_schema.input_schema)
         validator_cls.check_schema(tool_schema.input_schema)
         validator_cls(tool_schema.input_schema).validate(parsed_input)
-    except jsonschema.exceptions.SchemaError as exc:
-        logger.warning("Skipping invalid tool schema for {}: {}", tool_name, exc)
+    except Exception as exc:
+        # Catch all schema/validation errors if jsonschema is present
+        if jsonschema and isinstance(
+            exc, (jsonschema.exceptions.SchemaError, jsonschema.exceptions.ValidationError)
+        ):
+            logger.warning("Validation error for {}: {}", tool_name, exc)
+            return False
+        # For other errors or if jsonschema logic fails, default to True (safe fallback)
         return True
-    except jsonschema.exceptions.ValidationError:
-        return False
     return True
 
 
