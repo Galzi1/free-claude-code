@@ -1,6 +1,7 @@
 __pycache__
 .claude
 .cursor
+.gemini
 .pytest_cache
 .ruff_cache
 .serena
@@ -15,3 +16,5 @@ debug-*.log
 llama_cache
 .smoke-results
 .vscode
+server.*
+*.log
