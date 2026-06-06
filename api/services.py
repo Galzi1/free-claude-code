@@ -5,6 +5,7 @@ from __future__ import annotations
 import traceback
 import uuid
 from collections.abc import AsyncIterator, Callable
+from collections.abc import Mapping
 from typing import Any
 
 from fastapi import HTTPException
@@ -99,7 +100,12 @@ class ClaudeProxyService:
         self._model_router = model_router or ModelRouter(settings)
         self._token_counter = token_counter
 
-    def create_message(self, request_data: MessagesRequest) -> object:
+    def create_message(
+        self,
+        request_data: MessagesRequest,
+        *,
+        upstream_headers: Mapping[str, str] | None = None,
+    ) -> object:
         """Create a message response or streaming response."""
         try:
             _require_non_empty_messages(request_data.messages)
@@ -150,6 +156,8 @@ class ClaudeProxyService:
             logger.debug("No optimization matched, routing to provider")
 
             provider = self._provider_getter(routed.resolved.provider_id)
+            if upstream_headers:
+                setattr(routed.request, "_upstream_headers", dict(upstream_headers))
             provider.preflight_stream(
                 routed.request,
                 thinking_enabled=routed.resolved.thinking_enabled,
@@ -218,15 +226,30 @@ class ClaudeProxyService:
                 detail=get_user_facing_error_message(e),
             ) from e
 
-    def count_tokens(self, request_data: TokenCountRequest) -> TokenCountResponse:
+    async def count_tokens(
+        self,
+        request_data: TokenCountRequest,
+        *,
+        upstream_headers: Mapping[str, str] | None = None,
+    ) -> TokenCountResponse:
         """Count tokens for a request after applying configured model routing."""
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         with logger.contextualize(request_id=request_id):
             try:
                 _require_non_empty_messages(request_data.messages)
                 routed = self._model_router.resolve_token_count_request(request_data)
-                tokens = self._token_counter(
-                    routed.request.messages, routed.request.system, routed.request.tools
+                if upstream_headers:
+                    setattr(routed.request, "_upstream_headers", dict(upstream_headers))
+                provider = self._provider_getter(routed.resolved.provider_id)
+                provider_tokens = await provider.count_tokens(routed.request)
+                tokens = (
+                    provider_tokens
+                    if isinstance(provider_tokens, int)
+                    else self._token_counter(
+                        routed.request.messages,
+                        routed.request.system,
+                        routed.request.tools,
+                    )
                 )
                 trace_event(
                     stage="routing",

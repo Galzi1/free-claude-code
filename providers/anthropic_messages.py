@@ -152,9 +152,18 @@ class AnthropicMessagesTransport(BaseProvider):
             self._extract_model_ids_from_model_list_payload(payload)
         )
 
-    def _request_headers(self) -> dict[str, str]:
+    def _forwarded_request_headers(self, request: Any | None = None) -> dict[str, str]:
+        """Return safe Claude Code headers attached by the API layer."""
+        headers = getattr(request, "_upstream_headers", None)
+        if not isinstance(headers, dict):
+            return {}
+        return {key: value for key, value in headers.items() if isinstance(value, str)}
+
+    def _request_headers(self, request: Any | None = None) -> dict[str, str]:
         """Return headers for the native messages request."""
-        return {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        headers.update(self._forwarded_request_headers(request))
+        return headers
 
     def _build_request_body(
         self, request: Any, thinking_enabled: bool | None = None
@@ -167,15 +176,17 @@ class AnthropicMessagesTransport(BaseProvider):
             thinking_enabled=thinking_enabled,
         )
 
-    async def _send_stream_request(self, body: dict) -> httpx.Response:
+    async def _send_stream_request(
+        self, body: dict, *, request: Any | None = None
+    ) -> httpx.Response:
         """Create a streaming messages response."""
-        request = self._client.build_request(
+        http_request = self._client.build_request(
             "POST",
             "/messages",
             json=body,
-            headers=self._request_headers(),
+            headers=self._request_headers(request=request),
         )
-        return await self._client.send(request, stream=True)
+        return await self._client.send(http_request, stream=True)
 
     async def _raise_for_status(
         self, response: httpx.Response, *, req_tag: str
@@ -306,10 +317,10 @@ class AnthropicMessagesTransport(BaseProvider):
         return base_message
 
     async def _validated_stream_send(
-        self, body: dict, *, req_tag: str
+        self, body: dict, *, req_tag: str, request: Any | None = None
     ) -> httpx.Response:
         """Send request and raise mapped HTTP errors before yielding body chunks."""
-        send_response = await self._send_stream_request(body)
+        send_response = await self._send_stream_request(body, request=request)
         if send_response.status_code != 200:
             try:
                 await self._raise_for_status(send_response, req_tag=req_tag)
@@ -378,6 +389,7 @@ class AnthropicMessagesTransport(BaseProvider):
         *,
         req_tag: str,
         thinking_enabled: bool,
+        request: Any | None = None,
     ) -> tuple[str, str]:
         """Collect text/thinking from an internal native recovery request."""
         last_error: Exception | None = None
@@ -385,7 +397,10 @@ class AnthropicMessagesTransport(BaseProvider):
             response: httpx.Response | None = None
             try:
                 response = await self._global_rate_limiter.execute_with_retry(
-                    self._validated_stream_send, body, req_tag=req_tag
+                    self._validated_stream_send,
+                    body,
+                    req_tag=req_tag,
+                    request=request,
                 )
                 state = self._new_stream_state(None, thinking_enabled=thinking_enabled)
                 chunks = [
@@ -440,6 +455,7 @@ class AnthropicMessagesTransport(BaseProvider):
         request_id: str | None,
         req_tag: str,
         thinking_enabled: bool,
+        upstream_request: Any | None = None,
     ) -> list[str] | None:
         if not is_retryable_stream_error(error):
             return None
@@ -468,6 +484,7 @@ class AnthropicMessagesTransport(BaseProvider):
                         recovery_body,
                         req_tag=req_tag,
                         thinking_enabled=thinking_enabled,
+                        request=upstream_request,
                     )
                     repair = accept_tool_json_repair(
                         block.content,
@@ -514,6 +531,7 @@ class AnthropicMessagesTransport(BaseProvider):
             recovery_body,
             req_tag=req_tag,
             thinking_enabled=thinking_enabled,
+            request=upstream_request,
         )
         text_suffix = continuation_suffix(partial_text, text)
         thinking_suffix = continuation_suffix(partial_thinking, thinking)
@@ -572,7 +590,10 @@ class AnthropicMessagesTransport(BaseProvider):
                 stream_opened = False
                 try:
                     response = await self._global_rate_limiter.execute_with_retry(
-                        self._validated_stream_send, body, req_tag=req_tag
+                        self._validated_stream_send,
+                        body,
+                        req_tag=req_tag,
+                        request=request,
                     )
                     stream_opened = True
 
@@ -665,6 +686,7 @@ class AnthropicMessagesTransport(BaseProvider):
                                 request_id=request_id,
                                 req_tag=req_tag,
                                 thinking_enabled=thinking_enabled,
+                                upstream_request=request,
                             )
                         except Exception as recovery_error:
                             trace_event(

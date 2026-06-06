@@ -30,6 +30,7 @@ LLAMACPP_DEFAULT_BASE = "http://localhost:8080/v1"
 OLLAMA_DEFAULT_BASE = "http://localhost:11434"
 OPENCODE_DEFAULT_BASE = "https://opencode.ai/zen/v1"
 OPENCODE_GO_DEFAULT_BASE = "https://opencode.ai/zen/go/v1"
+LITELLM_DEFAULT_BASE = "http://localhost:4000/v1"
 # Z.ai Anthropic-compatible Messages API (not OpenAI Coding Plan chat completions).
 ZAI_DEFAULT_BASE = "https://api.z.ai/api/anthropic/v1"
 # Google AI Studio Gemini API OpenAI-compat layer (not Vertex AI).
@@ -245,6 +246,16 @@ PROVIDER_CATALOG: dict[str, ProviderDescriptor] = {
             "native_anthropic",
             "local",
         ),
+    ),
+    "litellm": ProviderDescriptor(
+        provider_id="litellm",
+        transport_type="anthropic_messages",
+        credential_env="LITELLM_PROXY_API_KEY",
+        credential_url="https://docs.litellm.ai/",
+        credential_attr="litellm_proxy_api_key",
+        default_base_url=LITELLM_DEFAULT_BASE,
+        base_url_attr="litellm_proxy_base_url",
+        capabilities=("chat", "streaming", "tools", "thinking", "native_anthropic"),
     ),
 }
 

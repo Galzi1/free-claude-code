@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     # Same key from opencode.ai/auth; zen uses prefix ``opencode/``, Go uses ``opencode_go/``.
     opencode_api_key: str = Field(default="", validation_alias="OPENCODE_API_KEY")
 
+    # ==================== LiteLLM Proxy ====================
+    litellm_proxy_api_key: str = Field(
+        default="", validation_alias="LITELLM_PROXY_API_KEY"
+    )
+
     # ==================== Z.ai Config ====================
     zai_api_key: str = Field(default="", validation_alias="ZAI_API_KEY")
 
@@ -135,6 +140,12 @@ class Settings(BaseSettings):
         validation_alias="LM_STUDIO_BASE_URL",
     )
 
+    # ==================== LiteLLM Proxy Config ====================
+    litellm_proxy_base_url: str = Field(
+        default="http://localhost:4000/v1",
+        validation_alias="LITELLM_PROXY_BASE_URL",
+    )
+
     # ==================== Llama.cpp Config ====================
     llamacpp_base_url: str = Field(
         default="http://localhost:8080/v1",
@@ -150,7 +161,7 @@ class Settings(BaseSettings):
     # ==================== Model ====================
     # All Claude model requests are mapped to this single model (fallback)
     # Format: provider_type/model/name
-    model: str = "nvidia_nim/nvidia/nemotron-3-super-120b-a12b"
+    model: str = "litellm/claude-code-sonnet"
 
     # Per-model overrides (optional, falls back to MODEL)
     # Each can use a different provider

@@ -194,6 +194,15 @@ FIELDS: tuple[ConfigFieldSpec, ...] = (
         ),
     ),
     ConfigFieldSpec(
+        "LITELLM_PROXY_API_KEY",
+        "LiteLLM Proxy API Key",
+        "providers",
+        "secret",
+        settings_attr="litellm_proxy_api_key",
+        secret=True,
+        description="Client key used by free-claude-code when calling LiteLLM Proxy.",
+    ),
+    ConfigFieldSpec(
         "ZAI_API_KEY",
         "Z.ai API Key",
         "providers",
@@ -257,6 +266,14 @@ FIELDS: tuple[ConfigFieldSpec, ...] = (
         "providers",
         settings_attr="lm_studio_base_url",
         default="http://localhost:1234/v1",
+    ),
+    ConfigFieldSpec(
+        "LITELLM_PROXY_BASE_URL",
+        "LiteLLM Proxy Base URL",
+        "providers",
+        settings_attr="litellm_proxy_base_url",
+        default="http://localhost:4000/v1",
+        description="Anthropic-compatible LiteLLM Proxy base URL, usually with /v1.",
     ),
     ConfigFieldSpec(
         "LLAMACPP_BASE_URL",
@@ -1253,10 +1270,10 @@ def provider_config_status(
     state = state or _load_value_state()
     statuses: list[dict[str, Any]] = []
     for provider_id, descriptor in PROVIDER_CATALOG.items():
+        base_url = ""
+        if descriptor.base_url_attr is not None:
+            base_url = _value_for_settings_attr(state, descriptor.base_url_attr)
         if descriptor.credential_env is None:
-            base_url = ""
-            if descriptor.base_url_attr is not None:
-                base_url = _value_for_settings_attr(state, descriptor.base_url_attr)
             statuses.append(
                 {
                     "provider_id": provider_id,
@@ -1270,6 +1287,18 @@ def provider_config_status(
 
         value = str(state.get(descriptor.credential_env, {}).get("value", ""))
         configured = bool(value.strip())
+        if descriptor.base_url_attr is not None and not base_url.strip():
+            statuses.append(
+                {
+                    "provider_id": provider_id,
+                    "kind": "remote",
+                    "status": "missing_url",
+                    "label": "Missing URL",
+                    "credential_env": descriptor.credential_env,
+                    "base_url": base_url or descriptor.default_base_url or "",
+                }
+            )
+            continue
         statuses.append(
             {
                 "provider_id": provider_id,
@@ -1277,6 +1306,7 @@ def provider_config_status(
                 "status": "configured" if configured else "missing_key",
                 "label": "Configured" if configured else "Missing key",
                 "credential_env": descriptor.credential_env,
+                "base_url": base_url or descriptor.default_base_url or "",
             }
         )
     return statuses

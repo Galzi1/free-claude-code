@@ -18,3 +18,4 @@ llama_cache
 .vscode
 server.*
 *.log
+test_log.jsonl

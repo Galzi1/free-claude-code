@@ -28,13 +28,15 @@ class WaferProvider(AnthropicMessagesTransport):
             body["thinking"] = {"type": "enabled"}
         return body
 
-    def _request_headers(self) -> dict[str, str]:
-        return {
+    def _request_headers(self, request: Any | None = None) -> dict[str, str]:
+        headers = {
             "Accept": "text/event-stream",
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "anthropic-version": _ANTHROPIC_VERSION,
         }
+        headers.update(self._forwarded_request_headers(request))
+        return headers
 
     def _model_list_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"}

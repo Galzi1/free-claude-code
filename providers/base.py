@@ -127,6 +127,10 @@ class BaseProvider(ABC):
     async def list_model_ids(self) -> frozenset[str]:
         """Return the model ids currently advertised by this provider."""
 
+    async def count_tokens(self, request: Any) -> int | None:
+        """Return an upstream token count when the provider exposes one."""
+        return None
+
     async def list_model_infos(self) -> frozenset[ProviderModelInfo]:
         """Return advertised model ids with optional provider capability metadata."""
         return model_infos_from_ids(await self.list_model_ids())

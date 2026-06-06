@@ -5,6 +5,7 @@ from loguru import logger
 
 from config.settings import Settings
 from core.anthropic import get_token_count
+from core.anthropic.request_headers import extract_forwardable_request_headers
 from core.trace import trace_event
 from providers.registry import ProviderRegistry
 
@@ -165,12 +166,16 @@ def _build_models_list_response(
 # =============================================================================
 @router.post("/v1/messages")
 async def create_message(
+    request: Request,
     request_data: MessagesRequest,
     service: ClaudeProxyService = Depends(get_proxy_service),
     _auth=Depends(require_api_key),
 ):
     """Create a message (always streaming)."""
-    return service.create_message(request_data)
+    return service.create_message(
+        request_data,
+        upstream_headers=extract_forwardable_request_headers(request.headers),
+    )
 
 
 @router.api_route("/v1/messages", methods=["HEAD", "OPTIONS"])
@@ -181,12 +186,16 @@ async def probe_messages(_auth=Depends(require_api_key)):
 
 @router.post("/v1/messages/count_tokens")
 async def count_tokens(
+    request: Request,
     request_data: TokenCountRequest,
     service: ClaudeProxyService = Depends(get_proxy_service),
     _auth=Depends(require_api_key),
 ):
     """Count tokens for a request."""
-    return service.count_tokens(request_data)
+    return await service.count_tokens(
+        request_data,
+        upstream_headers=extract_forwardable_request_headers(request.headers),
+    )
 
 
 @router.api_route("/v1/messages/count_tokens", methods=["HEAD", "OPTIONS"])

@@ -31,12 +31,14 @@ class DeepSeekProvider(AnthropicMessagesTransport):
             thinking_enabled=self._is_thinking_enabled(request, thinking_enabled),
         )
 
-    def _request_headers(self) -> dict[str, str]:
-        return {
+    def _request_headers(self, request: Any | None = None) -> dict[str, str]:
+        headers = {
             "Accept": "text/event-stream",
             "Content-Type": "application/json",
             "x-api-key": self._api_key,
         }
+        headers.update(self._forwarded_request_headers(request))
+        return headers
 
     async def _send_model_list_request(self) -> httpx.Response:
         """DeepSeek lists models from the OpenAI-format root, not /anthropic."""
